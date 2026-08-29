@@ -1,0 +1,968 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#12101f">
+<title>像素相遇 · 平台跳跃</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  html,body{width:100%;height:100%;overflow:hidden;background:#12101f;touch-action:none;-webkit-user-select:none;user-select:none;}
+  #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;}
+  #stage{position:relative;}
+  #game{display:block;image-rendering:pixelated;image-rendering:crisp-edges;}
+  #ui{position:absolute;left:0;top:0;pointer-events:none;}
+  #touchUI{position:fixed;inset:0;display:none;pointer-events:none;z-index:10;}
+  .tbtn{position:absolute;bottom:5vh;width:64px;height:64px;border-radius:14px;
+    background:rgba(255,255,255,.12);border:2px solid rgba(255,255,255,.35);color:rgba(255,255,255,.85);
+    font:bold 24px "Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;pointer-events:auto;touch-action:none;}
+  .tbtn.on{background:rgba(255,255,255,.32);}
+  #btnL{left:4vw;}
+  #btnR{left:calc(4vw + 82px);}
+  #btnJ{right:4vw;width:78px;height:78px;border-radius:50%;}
+  #btnS{right:calc(4vw + 106px);width:60px;height:60px;font-size:20px;}
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage">
+  <canvas id="game" width="480" height="270"></canvas>
+  <canvas id="ui" width="480" height="270"></canvas>
+</div></div>
+<div id="touchUI">
+  <div class="tbtn" id="btnL">&#9664;</div>
+  <div class="tbtn" id="btnR">&#9654;</div>
+  <div class="tbtn" id="btnJ">&#9650;</div>
+  <div class="tbtn" id="btnS">技</div>
+</div>
+<script>
+'use strict';
+/* ==================== 基础设置 ==================== */
+const cv = document.getElementById('game'), ctx = cv.getContext('2d');
+const uiCv = document.getElementById('ui'), uctx = uiCv.getContext('2d');
+const W = 480, H = 270;
+ctx.imageSmoothingEnabled = false;
+const touchUI = document.getElementById('touchUI');
+let UI_SCALE = 1;   // 高清文字层的缩放（含 devicePixelRatio）
+
+function fit(){
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  const cw = Math.floor(W * s), ch = Math.floor(H * s);
+  cv.style.width = cw + 'px';  cv.style.height = ch + 'px';
+  uiCv.style.width = cw + 'px'; uiCv.style.height = ch + 'px';
+  const dpr = window.devicePixelRatio || 1;
+  uiCv.width  = Math.round(cw * dpr);
+  uiCv.height = Math.round(ch * dpr);
+  UI_SCALE = uiCv.width / W;
+}
+addEventListener('resize', fit); fit();
+
+const clamp  = (v,a,b)=> v<a?a : v>b?b : v;
+const inRect = (x,y,r)=> x>=r.x && x<=r.x+r.w && y>=r.y && y<=r.y+r.h;
+
+/* ==================== 难度配置 ==================== */
+const DIFFS = [
+  {key:'easy',   name:'简单', desc:'短关卡 · 轻松热身',            nBase:20, nRand:7,  dy:40, gapMin:34, gapMax:60, upGap:42, spike:0.15, missile:false, items:4, color:'#5ab552'},
+  {key:'normal', name:'普通', desc:'标准长度 · 正常挑战',          nBase:33, nRand:10, dy:47, gapMin:36, gapMax:74, upGap:50, spike:0.30, missile:false, items:3, color:'#4a90d9'},
+  {key:'hard',   name:'困难', desc:'更长更险 · 尖刺密布',          nBase:45, nRand:12, dy:52, gapMin:38, gapMax:84, upGap:56, spike:0.42, missile:false, items:2, color:'#e08b2f'},
+  {key:'hell',   name:'地狱', desc:'超长关卡 · 随机导弹轰炸！',    nBase:54, nRand:14, dy:55, gapMin:40, gapMax:86, upGap:60, spike:0.50, missile:true,  items:2, color:'#d95040'},
+];
+
+/* ==================== 道具配置 ==================== */
+const ITEMS = {
+  dj:  {name:'二段跳', dur:720, box:'#3d7dd8', icon:'#ffffff', desc:'空中可再跳一次'},
+  inv: {name:'无敌',   dur:420, box:'#e8b62a', icon:'#ffffff', desc:'免疫尖刺与导弹'},
+  hj:  {name:'超级跳', dur:720, box:'#3fae4e', icon:'#ffffff', desc:'跳跃高度大增'},
+};
+const ITEM_KEYS = Object.keys(ITEMS);
+
+/* ==================== 资源加载 ==================== */
+const IMGS = { t1:new Image(), t2:new Image() };
+IMGS.t1.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAfUAAAHaCAYAAAAZstDyAAALyElEQVR4nO3d0Wtedx3A4fN2mWl309lmWGihoIjFeaEXoowEBt4r+2OGIsgqiAjbH+GFF7uR0e3Gm7pBcCgKeuFAL+ado7CmtgNHQpdF3i4ZWenqmiZvTj7neSC0lDTn+zvnbT755T1vOhsm7OWXX35+iqu/cuXKCKY4Hrdv357ispmoGzduTHbtL7744lsjGGPhlia23k+98sorOyMZZeFOnTo1sRXDNM1mk963TXLxPrsDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0CEqANAhKgDQISoA0DE0qKX8dprrz0/hlP33nvvjWAKgKNz5syZyZ7dsbRm7oUXXnhrUcdaaNSvXbv20jAMVxd5zM9z6dKlMYwBcGQm/nnuzRHMMOw2b2FR9+13AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AFK2trYme0GXRjDDsVhamuzSh9OnT49giuNx7ty5KS77nqle983NzRFMcTxu3bo1xWXfs7y8PIIpFs9OHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAilha5jJs3b47mrF24cGEEUwBwFMbUm0WyUweACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgAhRB4AIUQeACFEHgIjZ9evXd6Z4MTc3N0cwBYu2tbU12XO+vLw8gikW7+bNm1Nb8qdWVlZGMgmLYqcOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARS5ubm5O8lu++++4Ipjgely9fnuKy77l169YIpjge58+fn+Kyhzt37oxgChZtZWVlkufcTh0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdACJEHQAiRB0AIkQdJmB7e9tlhglYms1mk7zOZ8+eHcEUx+PixYsHOu4P//SvE7/2n2x/OIIpjsfGxsYUlz386okLI5ji8bz+va8e6O+//fbb41nEgq2srExqvXvs1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEgQtQBIELUASBC1AEe0bmLZ50yRmnJZeGLuvD1lZN/rv5xYwRDsEhH9bhN/Hsgx04dACJEHQAiRB0AIkQdACJEHQAilj744INJXstvXnr60D/mxt3lYWXFHbFj9usr33rgdOfv3B5+ee6JqZ+eE+unt7aHjbOH/2/6pHvuuedGv4KNjY3h3NLmoX/c97dmh/4xTwI7dQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIgQdQCIEHUAiBB1AIiYvfrqqztTvJhfe+bMCKYA4Ci8v/XkJM+rnToARIg6AESIOgBEiDoARIg6AESIOgBEiDoARIg6AESIOgBEiDoARIg6AESIOgBEiDoARCy98cYbC1vJ97/z7L03ADhKzyzfHcX5/eNf37n3tih26gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAECHqABAh6gAQIeoAEDFb5DL+fP3aS8MwXPXgAWAirn73Bz/6+aKWaqcOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARog4AEaIOABGiDgARSy4kAIzDzs7OZ+aYzWaPNJeoA8AI3B/04QCRP3DUV1dX59+6PzMMw0fDMHw8DMP2/Hi7vx/W19fvTbK2tnZ6PtcwDHf/9s4/f/vtZ79x1YMHgIn4zerq6lPr6+sfDp80cbbXx4OYR/5hYT9Q1FdXV+dDzeP93/835Pr6+uba2tqp3ff/+19+/7oHMgCT8Ls3/3BjGIbNfWud7W505+18Yvikk9uPci4eFvYD3Sh3f8Af9lXHPPgHOQYABNzd3dTOe/jk3u93zXbfHtmDvlU/HDTq8533F33f/cH/xc9+fM4jFIAJWd631KfuW/b2+vr6R4d5Kg78krYH7cAfsivfO87Zgx4PAE6gr+wbeWv/+I/z3PrnOWjUH/gc+v1/5lvvAEzc/s7e25XP23hUfTxo1Pc/J/C58T6Kr0IA4AT5z75RP70h7qj6eCg/Ue4LDLe3kH8fxvEA4IR4en6D3O7Lu/fudt8Z1U79Mb7CuHvAvwcAJ9Hd3Zh/5oa4x92pH+pL2h7VvuE9xw7AlLy/G/btvdenH6WFRH3fS+BEHYAp2dp3c/lsr4dHdbPckUd9d+gvLep4ADAil4dh+PLuODt7z6vv+/VQPVZkH+GrjI923/dIFgEAI3Znd4e+/5VjO3s3zB3mjv1xd86fifSDBpsPvfsTc760iOcTAGBE5j9Fbv6c+tJuD/duGP94bW1t3sUnD+1/TB2G4X9iAzgvGKJQpwAAAABJRU5ErkJggg==';
+IMGS.t2.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAd0AAAHdCAYAAABYPaNuAAAKnElEQVR4nO3cP4tdaR3A8XNn7p1Ek0xjijTZVDuzSJrUsrrgSxBhUSwFESyUNIL/CkEF04i4kG3CLoiNjb4AV4LVFkllERGyL0DXYmNCkrlXJooSFDXz55tzz/18IOXk/J7nPLlfzp1wZgNMxN7e3sq9nKZ79+75rGISttxGAGiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIjMqwtdvXr1jeVy+Rk3dvyWy6W5GZW9vb3vrusd2dnZGcEUJ2s+z9JR+e3du3ffK66V7txsNvteeb3CarWa2pIO79MIpoDnrOVnxxSDu1gsRjDFyVqtVofnK4mur5cBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQGS+aRu9vb09gikaT58+3YRlAqwNT7oAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiMyzC82zS/1Xy+VyFHMUjrrnDx8+XLelPjObzUYwBfzL1tb0nmuePn06nDlzZgSTrCdPugD83wT3eEQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEJldvnz5N8MwvHHal1ssFsPu7u5Lv6+PHz9+6TNUDg4ONmOh/7BarUYxBydvPp9v1K6ePXt2BFM0Hj16tAnLfGY2m73nSRcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQCR7i/jhy+i9kB6ATeZJFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASCytbu7a6+BUVsul24QkzA/XMSFCxeStTx58sSp4dRsb29v1OYeHByMYIrG1pYv5ZgGJxkAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwCRuY2erls//dGR1rbYOb+We/Klr3xtBFNwGt556ydrua8fffTnI/3cN779wxOfhXEQ3Qnbns2OtLjVwaNN3zpGZl3P5NmdxQimYExEd8KO2NzDT7hN3zrGZk3P5PaW3+DxPCcCACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEa+BnLAfv3Vr07eAiXCWmQrRnbB7f7y/6VvARGzaWZ4d+cXpjJ2vlwEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAyNxGT9f169dffG0ffDAMt2+v5Z58//79EUzBabh+6dJ67uuVK8Pw+usv/GM3btw4lXF4+UR3wvb39198cWfPDsP772/61jEy+4fnch3t7R3+Q3Sc+CdfLwNARHQBICK6ABARXQCIzGez2XD4Z1MsFosTW+n+lcvD9W99x1kdiXdfe+0/D/Lw4TB88wj/k3vkvvDlr05uTfzdzZs3R7sTv3rn1vDr2787sb9va2uznv086QJARHSZvN8vl24yMAqiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAi803b6OtffHMEUwCsp/1XLg/7J/g5+oNb727USdi46O5feWUEUwCsJ5+hx+PrZQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEQ27jWQ/A87O8Nw6dK0dunDD0cwBMeyrmfy/PkRDMGYeNIFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBILI1n3v9MgCctsPePiuu8ML6+fnbP5veXfvFL0cwBKVN64+vlwEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwCRuY0+pgd/Wevx/83ux4bhzc+NbKjj+eQ6D79pJnb2npnaZwTH4kn3OBaL9Z0d4CjOfdy2HYPoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiIguAEREFwAionscT56s7+wAR/Hgr7btGEQXACKiCwAR0QWAiOgCQGT2+c9+avWHPz3YmP2+c+fObARjADAMw7Vr11absg+vfuKcJ10AqIguAEREFwAiogsAEdEFgIjoAkBEdAEgIroAEBFdAIiILgBERBcAIqILABHRBYCI6AJARHQBICK6ABARXQCIiC4AREQXACKiCwAR0QWAiOgCQER0ASAiugAQEV0AiMz3Lp7LLjabzV7qff36p1+9+lIHAOA5exfPj2JDVqvVqV9j7+K54W8IMqLez9hP1wAAAABJRU5ErkJggg==';
+let loadedN = 0;
+Object.values(IMGS).forEach(im=>{
+  im.onload  = ()=>{ im.aspect = im.width/im.height; loadedN++; };
+  im.onerror = ()=>{ im.aspect = 1; loadedN++; };
+});
+const imgOK = im => im.naturalWidth > 0;
+
+/* ==================== 简易音效 ==================== */
+let AC = null;
+function audio(){
+  try{
+    if(!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+    if(AC && AC.state === 'suspended') AC.resume();
+  }catch(e){}
+}
+function beep(f0,f1,dur,type,vol){
+  if(!AC) return;
+  try{
+    const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+    o.type = type || 'square';
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(f1,1), t+dur);
+    g.gain.setValueAtTime(vol || 0.1, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+    o.connect(g).connect(AC.destination);
+    o.start(t); o.stop(t+dur);
+  }catch(e){}
+}
+const sJump = ()=> beep(320,620,0.12,'square',0.08);
+const sDj   = ()=> beep(500,900,0.12,'square',0.08);
+const sCoin = ()=> beep(1200,1800,0.09,'square',0.06);
+const sPow  = ()=> beep(600,1400,0.18,'triangle',0.09);
+const sDie  = ()=> beep(300,55,0.45,'sawtooth',0.12);
+const sWarn = ()=> beep(1100,700,0.09,'square',0.05);
+const sBoom = ()=> beep(220,50,0.25,'sawtooth',0.1);
+const sWin  = ()=>{ beep(523,523,0.13); setTimeout(()=>beep(659,659,0.13),140); setTimeout(()=>beep(784,1046,0.3),280); };
+
+/* ==================== 输入 ==================== */
+const keys  = {};
+const touch = { l:false, r:false, j:false, s:false };
+let jumpBuf = 0;
+let hasTouch = false;
+
+addEventListener('keydown', e=>{
+  audio();
+  if(['ArrowUp','ArrowDown','Space','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if(state === 'select'){
+    if(e.code === 'Digit1' || e.code === 'Numpad1') selChar = 't1';
+    if(e.code === 'Digit2' || e.code === 'Numpad2') selChar = 't2';
+    if(e.code === 'ArrowLeft')  selDiff = (selDiff + DIFFS.length - 1) % DIFFS.length;
+    if(e.code === 'ArrowRight') selDiff = (selDiff + 1) % DIFFS.length;
+    if((e.code === 'Enter' || e.code === 'Space') && selChar) startGame(selChar, selDiff);
+    return;
+  }
+  if(!e.repeat && (e.code==='Space' || e.code==='ArrowUp' || e.code==='KeyW') && state==='play') jumpBuf = 8;
+  if(!e.repeat && (e.code==='ShiftLeft' || e.code==='ShiftRight' || e.code==='KeyX') && state==='play') useSkill();
+  if((e.code==='Space' || e.code==='Enter' || e.code==='KeyR') && (state==='dead' || state==='win') && uiButtons.length){
+    uiButtons[0].fn();
+  }
+});
+addEventListener('keyup', e=>{ keys[e.code] = false; });
+addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; touch.l=touch.r=touch.j=false; });
+addEventListener('touchstart', ()=>{ hasTouch = true; updTouchUI(); }, {once:true, passive:true});
+
+function bindBtn(id, prop){
+  const el = document.getElementById(id);
+  const on  = e=>{ e.preventDefault(); audio(); touch[prop]=true; el.classList.add('on'); if(prop==='j') jumpBuf = 8; if(prop==='s') useSkill(); };
+  const off = e=>{ e.preventDefault(); touch[prop]=false; el.classList.remove('on'); };
+  el.addEventListener('pointerdown', on);
+  el.addEventListener('pointerup', off);
+  el.addEventListener('pointercancel', off);
+  el.addEventListener('pointerleave', off);
+}
+bindBtn('btnL','l'); bindBtn('btnR','r'); bindBtn('btnJ','j'); bindBtn('btnS','s');
+
+cv.addEventListener('pointerdown', e=>{
+  audio();
+  const r = cv.getBoundingClientRect();
+  const gx = (e.clientX - r.left) * W / r.width;
+  const gy = (e.clientY - r.top ) * H / r.height;
+  handleTap(gx, gy);
+});
+
+/* ==================== 游戏状态 ==================== */
+let state = 'loading';            // loading / select / play / dying / dead / win
+let selChar = null, selDiff = 1;
+let pickA = null, goalKey = null, curDiff = null;
+let player = null, platforms = [], coins = [], spikes = [], goal = null, items = [];
+let missiles = [], missileT = 0, missileWarn = 0, warnY = 0;
+let fx = { dj:0, inv:0, hj:0 };   // 道具剩余帧数
+let skill = { cd:0, dash:0, plat:null };  // 技能：冷却/冲刺帧数/临时平台
+const SKILL_CD = 420;              // 7秒冷却
+let particles = [], camX = 0, worldW = 1000;
+let coinsGot = 0, coinsTotal = 0, timeF = 0;
+let deathTimer = 0, deathMsg = '', winT = 0, shake = 0;
+let clouds = [], hillsFar = [], hillsNear = [];
+let uiButtons = [];
+let gTime = 0;
+
+const CARD1 = {x:118, y:64, w:112, h:102};
+const CARD2 = {x:250, y:64, w:112, h:102};
+
+function updTouchUI(){
+  const show = state === 'play' && (hasTouch || matchMedia('(pointer: coarse)').matches);
+  touchUI.style.display = show ? 'block' : 'none';
+}
+
+/* ==================== 关卡随机生成 ==================== */
+function genLevel(){
+  const D = curDiff;
+  platforms = []; coins = []; spikes = []; particles = []; items = [];
+  missiles = []; missileT = 220; missileWarn = 0;
+  fx = {dj:0, inv:0, hj:0};
+  skill = {cd:0, dash:0, plat:null};
+  let right = -40, y = 205;
+  platforms.push({x:-40, y, w:150, h:14});
+  right = 110;
+
+  const n = D.nBase + (Math.random()*D.nRand | 0);
+  for(let i=0; i<n; i++){
+    let dy = ((Math.random()*(D.dy*2+1)) | 0) - D.dy;
+    let ny = clamp(y + dy, 70, 212);
+    const up   = ny < y - 18;                          // 上跳则限制横向间距
+    const gap  = D.gapMin + Math.random()*((up ? D.upGap : D.gapMax) - D.gapMin);
+    const w    = 55 + Math.random()*80;
+    const x    = right + gap;
+    platforms.push({x, y:ny, w, h:14});
+    right = x + w; y = ny;
+
+    // 本平台的尖刺（避开两端留落脚点）
+    const platSpikes = [];
+    if(i > 2 && w >= 72 && Math.random() < D.spike){
+      const sx1 = x + 16 + Math.random()*(w - 46);
+      platSpikes.push({x:sx1, y:ny-9, w:14, h:9});
+      if(w > 125 && Math.random() < 0.5){
+        const sx2 = sx1 < x + w/2 ? x + w - 30 : x + 16;
+        if(Math.abs(sx2 - sx1) >= 30) platSpikes.push({x:sx2, y:ny-9, w:14, h:9});
+      }
+    }
+    spikes.push(...platSpikes);
+
+    // 金币（避开尖刺正上方）
+    if(Math.random() < 0.78){
+      const c = 1 + (Math.random()*3 | 0);
+      for(let k=0; k<c; k++){
+        const cx = x + 12 + Math.random()*Math.max(1, w-24);
+        const nearSpike = platSpikes.some(s => Math.abs(cx - (s.x + s.w/2)) < 16);
+        if(!nearSpike) coins.push({x:cx, y:ny-26, taken:false, t:Math.random()*6});
+      }
+    }
+  }
+
+  // 终点平台与终点角色
+  const gy2 = clamp(y, 120, 200);
+  const gx2 = right + 55;
+  platforms.push({x:gx2, y:gy2, w:170, h:14});
+  const gim = IMGS[goalKey];
+  const gh  = 34, gw = Math.round(34 * (gim.aspect || 1));
+  goal = {x:gx2 + 95, y:gy2 - gh, w:gw, h:gh, t:0};
+  worldW = gx2 + 170 + 60;
+  coinsTotal = coins.length;
+
+  // 随机道具：放在平台上方，避开带尖刺的平台与终点平台
+  const cand = platforms.slice(3, platforms.length - 1)
+    .filter((pl, i) => !spikes.some(s => s.x >= pl.x - 2 && s.x + s.w <= pl.x + pl.w + 2));
+  const shuffled = cand.sort(()=>Math.random()-0.5);
+  for(let k=0; k<Math.min(D.items, shuffled.length); k++){
+    if(k>0 && Math.random() < 0.25) continue;  // 概率跳过，降低刷新密度
+    const pl = shuffled[k];
+    items.push({x:pl.x + pl.w/2, y:pl.y - 20, type:ITEM_KEYS[Math.random()*3|0], taken:false, t:Math.random()*6});
+  }
+
+  // 背景云与山丘
+  clouds = []; hillsFar = []; hillsNear = [];
+  for(let i=0; i<12; i++) clouds.push({x:Math.random()*(worldW+200), y:18+Math.random()*90, s:0.7+Math.random()*0.9});
+  for(let hx = -100; hx < worldW*0.75 + W; hx += 170 + Math.random()*150)
+    hillsFar.push({x:hx, w:120+Math.random()*110, h:46+Math.random()*36});
+  for(let hx = -100; hx < worldW*0.85 + W; hx += 210 + Math.random()*170)
+    hillsNear.push({x:hx, w:150+Math.random()*130, h:30+Math.random()*26});
+}
+
+function newPlayer(){
+  return {x:20, y:177, vx:0, vy:0, w:22, h:28, face:1, onGround:false, coyote:0, squash:0, anim:0, airJump:0};
+}
+
+function startGame(key, diffIdx){
+  pickA = key;
+  goalKey = key === 't1' ? 't2' : 't1';
+  curDiff = DIFFS[diffIdx];
+  genLevel();
+  coinsGot = 0; timeF = 0; camX = 0; player = newPlayer();
+  state = 'play'; updTouchUI();
+}
+function retrySame(){
+  coinsGot = 0; timeF = 0; camX = 0; player = newPlayer(); particles = [];
+  missiles = []; missileT = 220; missileWarn = 0;
+  fx = {dj:0, inv:0, hj:0};
+  skill = {cd:0, dash:0, plat:null};
+  for(const c of coins) c.taken = false;
+  for(const it of items) it.taken = false;
+  state = 'play'; updTouchUI();
+}
+function newRound(){ pickA && startGame(pickA, DIFFS.indexOf(curDiff)); }
+
+/* ==================== 角色技能（7秒冷却） ==================== */
+function useSkill(){
+  if(state !== 'play' || skill.cd > 0 || skill.dash > 0) return;
+  const p = player;
+  if(pickA === 't1'){
+    // 角色一：向前冲刺
+    skill.dash = 12;
+    beep(400,900,0.15,'sawtooth',0.07);
+  }else{
+    // 角色二：在脚下生成临时平台
+    if(skill.plat){
+      const idx = platforms.indexOf(skill.plat);
+      if(idx >= 0) platforms.splice(idx, 1);
+    }
+    skill.plat = {x:p.x + p.w/2 - 32, y:Math.min(p.y + p.h + 4, H - 12), w:64, h:10, life:240, temp:true};
+    platforms.push(skill.plat);
+    beep(300,600,0.15,'triangle',0.08);
+  }
+  skill.cd = SKILL_CD;
+}
+
+function die(msg){
+  if(state !== 'play') return;
+  state = 'dying'; deathTimer = 40; deathMsg = msg; shake = 6;
+  sDie();
+  burst(player.x + player.w/2, player.y + player.h/2, '#ff5a5a', 20, 2.2);
+  updTouchUI();
+}
+function win(){
+  if(state !== 'play') return;
+  state = 'win'; winT = 0; sWin();
+  burst(goal.x + goal.w/2, goal.y, '#ff7ba9', 16, 1.6);
+  updTouchUI();
+}
+
+/* ==================== 粒子 ==================== */
+function burst(x,y,color,n,spd){
+  for(let i=0;i<n;i++){
+    const a = Math.random()*Math.PI*2, v = (spd||1.6)*(0.4+Math.random());
+    particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-1,life:1,color,size:2+(Math.random()*3|0),type:'dot'});
+  }
+}
+function floatTxt(x,y,str,color){
+  particles.push({x,y,vx:0,vy:-0.7,life:1,color,txt:str,type:'txt'});
+}
+function spawnDust(p){
+  for(let i=0;i<4;i++)
+    particles.push({x:p.x+p.w/2+(Math.random()*14-7), y:p.y+p.h, vx:(Math.random()-0.5)*1.2, vy:-Math.random()*0.8,
+                    life:0.7, color:'#d8c9a3', size:2, type:'dot'});
+}
+function updParticles(){
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    if(p.type === 'h'){ p.vy -= 0.02; p.vx *= 0.99; }
+    else if(p.type === 'txt'){ /* 文字匀速上浮 */ }
+    else p.vy += 0.12;
+    p.life -= p.type === 'h' ? 0.008 : (p.type === 'txt' ? 0.012 : 0.03);
+    if(p.life <= 0) particles.splice(i,1);
+  }
+}
+
+/* ==================== 导弹（地狱难度） ==================== */
+function updMissiles(){
+  if(!curDiff.missile) return;
+  if(missileWarn > 0){
+    missileWarn--;
+    if(missileWarn === 0){
+      missiles.push({x:camX + W + 24, y:warnY, vx:-(3.2 + Math.random()*1.3), w:20, h:8});
+      beep(200,900,0.2,'sawtooth',0.05);
+    }
+  }else{
+    missileT--;
+    if(missileT <= 0){
+      missileT = 110 + Math.random()*90;
+      missileWarn = 50;
+      warnY = clamp(player.y + (Math.random()*80 - 40), 30, H - 70);
+      sWarn(); setTimeout(sWarn, 150);
+    }
+  }
+  for(let i=missiles.length-1; i>=0; i--){
+    const m = missiles[i];
+    m.x += m.vx;
+    // 轻微追踪主角
+    const dy = (player.y + player.h/2) - (m.y + m.h/2);
+    m.y += clamp(dy * 0.03, -0.7, 0.7);
+    // 尾焰粒子
+    if(Math.random() < 0.6)
+      particles.push({x:m.x + m.w, y:m.y + 3 + (Math.random()*4-2), vx:1+Math.random(), vy:0, life:0.5,
+                      color: Math.random()<0.5 ? '#ffb347' : '#ff6b35', size:2, type:'dot'});
+    // 命中判定
+    if(player.x < m.x + m.w && player.x + player.w > m.x &&
+       player.y < m.y + m.h && player.y + player.h > m.y){
+      if(fx.inv > 0){
+        burst(m.x, m.y + 4, '#ffb347', 14, 2); sBoom();
+        missiles.splice(i,1); continue;
+      }else{
+        die('被导弹击中了！'); return;
+      }
+    }
+    if(m.x < camX - 60) missiles.splice(i,1);
+  }
+}
+
+/* ==================== 核心更新 ==================== */
+function updatePlay(){
+  timeF++; gTime++;
+  const p = player;
+
+  // 道具倒计时
+  for(const k in fx) if(fx[k] > 0) fx[k]--;
+
+  // 技能冷却与临时平台寿命
+  if(skill.cd > 0) skill.cd--;
+  if(skill.plat){
+    skill.plat.life--;
+    if(skill.plat.life <= 0){
+      const idx = platforms.indexOf(skill.plat);
+      if(idx >= 0) platforms.splice(idx, 1);
+      burst(skill.plat.x + skill.plat.w/2, skill.plat.y + 5, '#6cc2ff', 8, 1.2);
+      skill.plat = null;
+    }
+  }
+
+  // 左右移动
+  const left  = keys.ArrowLeft  || keys.KeyA || touch.l;
+  const right = keys.ArrowRight || keys.KeyD || touch.r;
+  const tv = (right ? 2.4 : 0) - (left ? 2.4 : 0);
+  p.vx += (tv - p.vx) * (p.onGround ? 0.4 : 0.15);
+  if(Math.abs(p.vx) < 0.05) p.vx = 0;
+  if(tv > 0) p.face = 1; else if(tv < 0) p.face = -1;
+  p.anim += Math.abs(p.vx) * 0.1;
+
+  // 冲刺中：高速水平移动并带残影
+  if(skill.dash > 0){
+    skill.dash--;
+    p.vx = 9 * p.face;
+    p.vy = 0;
+    p.onGround = false;
+    if(gTime % 2 === 0)
+      particles.push({x:p.x + p.w/2, y:p.y + p.h/2, vx:0, vy:0, life:0.35, color:'#ffffff', size:5, type:'dot'});
+  }
+
+  // 跳跃：普通跳 / 二段跳 / 超级跳
+  if(jumpBuf > 0) jumpBuf--;
+  if(p.onGround){ p.coyote = 6; p.airJump = 0; }
+  else if(p.coyote > 0) p.coyote--;
+  if(jumpBuf > 0){
+    const jv = fx.hj > 0 ? -9.8 : -7.3;
+    if(p.coyote > 0){
+      p.vy = jv; p.onGround = false; p.coyote = 0; jumpBuf = 0; p.squash = -0.35;
+      sJump(); spawnDust(p);
+    }else if(fx.dj > 0 && p.airJump < 1){
+      p.vy = -6.8; p.airJump++; jumpBuf = 0;
+      sDj(); burst(p.x + p.w/2, p.y + p.h, '#8fd0ff', 8, 1.2);
+    }
+  }
+  // 可变跳跃高度：松开按键提前下落
+  const jumpHeld = keys.Space || keys.ArrowUp || keys.KeyW || touch.j;
+  if(p.vy < 0 && !jumpHeld) p.vy += 0.24;
+
+  p.vy += 0.36;
+  if(p.vy > 8) p.vy = 8;
+
+  // 垂直碰撞
+  const wasGround = p.onGround, py = p.y, impactVy = p.vy;
+  p.y += p.vy;
+  p.onGround = false;
+  for(const pl of platforms){
+    if(p.x + p.w > pl.x && p.x < pl.x + pl.w && p.y + p.h > pl.y && p.y < pl.y + pl.h){
+      if(p.vy >= 0 && py + p.h <= pl.y + 6){
+        p.y = pl.y - p.h; p.vy = 0; p.onGround = true;
+        if(!wasGround && impactVy > 3){ p.squash = 0.5; spawnDust(p); }
+      }else if(p.vy < 0 && py >= pl.y + pl.h - 6){
+        p.y = pl.y + pl.h; p.vy = 0;
+      }
+    }
+  }
+  if(p.squash > 0) p.squash = Math.max(0, p.squash - 0.06);
+  else if(p.squash < 0) p.squash = Math.min(0, p.squash + 0.06);
+
+  // 水平碰撞
+  p.x += p.vx;
+  if(p.x < 2){ p.x = 2; p.vx = 0; }
+  for(const pl of platforms){
+    if(p.y + p.h > pl.y && p.y < pl.y + pl.h && p.x + p.w > pl.x && p.x < pl.x + pl.w){
+      if(p.vx > 0 && p.x + p.w - p.vx <= pl.x + 2){ p.x = pl.x - p.w; p.vx = 0; }
+      else if(p.vx < 0 && p.x - p.vx >= pl.x + pl.w - 2){ p.x = pl.x + pl.w; p.vx = 0; }
+    }
+  }
+
+  // 尖刺（无敌时免疫）
+  if(fx.inv <= 0){
+    for(const s of spikes){
+      if(p.x + 3 < s.x + s.w - 2 && p.x + p.w - 3 > s.x + 2 &&
+         p.y + p.h - 2 > s.y + 3 && p.y + 2 < s.y + s.h){
+        die('被尖刺扎到了！'); return;
+      }
+    }
+  }
+
+  // 金币
+  for(const c of coins){
+    if(!c.taken){
+      c.t += 0.15;
+      if(Math.abs(p.x + p.w/2 - c.x) < 14 && Math.abs(p.y + p.h/2 - c.y) < 18){
+        c.taken = true; coinsGot++; sCoin();
+        burst(c.x, c.y, '#ffd83d', 8, 1.4);
+      }
+    }
+  }
+
+  // 道具
+  for(const it of items){
+    if(!it.taken){
+      it.t += 0.1;
+      if(Math.abs(p.x + p.w/2 - it.x) < 15 && Math.abs(p.y + p.h/2 - it.y) < 20){
+        it.taken = true;
+        fx[it.type] = ITEMS[it.type].dur;
+        sPow();
+        burst(it.x, it.y, ITEMS[it.type].box, 12, 1.8);
+        floatTxt(it.x, it.y - 10, ITEMS[it.type].name + '!', '#ffffff');
+      }
+    }
+  }
+
+  // 导弹
+  updMissiles();
+  if(state !== 'play') return;
+
+  // 相遇 → 游戏结束（胜利）
+  if(p.x < goal.x + goal.w && p.x + p.w > goal.x && p.y < goal.y + goal.h && p.y + p.h > goal.y){
+    win(); return;
+  }
+
+  // 掉落
+  if(p.y > H + 50){ die('掉进了深渊！'); return; }
+
+  // 终点角色动画
+  goal.t += 0.05;
+  if(Math.random() < 0.02)
+    particles.push({x:goal.x + goal.w/2 + (Math.random()*30-15), y:goal.y - 8, vx:0, vy:-0.5, life:1, color:'#ff7ba9', size:3, type:'h'});
+
+  // 摄像机
+  const target = clamp(p.x + p.w/2 - W*0.38, 0, worldW - W);
+  camX += (target - camX) * 0.12;
+
+  updParticles();
+}
+
+/* ==================== 绘制 ==================== */
+const FONT = '"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB",sans-serif';
+function txt(s, x, y, size, color, align, shadow){
+  uctx.font = '600 ' + size + 'px ' + FONT;
+  uctx.textAlign = align || 'center';
+  uctx.textBaseline = 'middle';
+  const off = Math.max(1, size/9 | 0);
+  if(shadow !== ''){ uctx.fillStyle = 'rgba(0,0,0,0.55)'; uctx.fillText(s, x+off, y+off); }
+  uctx.fillStyle = color; uctx.fillText(s, x, y);
+}
+
+function drawSkyBands(){
+  const bands = ['#9be3f7','#8ad8f2','#79cbe9','#68bce2','#57abe0'];
+  for(let i=0;i<bands.length;i++){ ctx.fillStyle = bands[i]; ctx.fillRect(0, i*H/bands.length, W, H/bands.length+1); }
+  ctx.fillStyle = '#fff7ae'; ctx.fillRect(408, 30, 16, 16); // 太阳
+  ctx.fillStyle = '#ffe873'; ctx.fillRect(404, 34, 4, 8); ctx.fillRect(424, 34, 4, 8);
+  ctx.fillRect(412, 26, 8, 4); ctx.fillRect(412, 46, 8, 4);
+}
+
+function drawCloud(x, y, s, a){
+  ctx.globalAlpha = a || 0.9; ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, y, 36*s, 10*s);
+  ctx.fillRect(x + 8*s, y - 6*s, 18*s, 8*s);
+  ctx.fillRect(x + 22*s, y - 3*s, 12*s, 6*s);
+  ctx.globalAlpha = 1;
+}
+
+function drawHill(h, f, color){
+  const x = h.x - camX * f;
+  if(x + h.w < -20 || x > W + 20) return;
+  ctx.fillStyle = color;
+  const baseY = 232;
+  for(let r = 0; r < h.h; r += 4){
+    const w2 = h.w * (1 - r / h.h);
+    ctx.fillRect(Math.round(x + (h.w - w2)/2), baseY - r - 4, Math.round(w2), 5);
+  }
+}
+
+function drawPlatform(p){
+  const x = Math.round(p.x - camX), y = Math.round(p.y);
+  // 临时技能平台：蓝白色，消失前闪烁
+  if(p.temp){
+    const blink = p.life < 90 && (gTime % 12 < 6);
+    if(!blink){
+      ctx.fillStyle = '#3d7dd8'; ctx.fillRect(x, y, p.w, p.h);
+      ctx.fillStyle = '#6cc2ff'; ctx.fillRect(x, y, p.w, 3);
+      ctx.fillStyle = '#9fdcff'; ctx.fillRect(x + 2, y + 4, p.w - 4, 2);
+    }
+    return;
+  }
+  ctx.fillStyle = '#7a4a21'; ctx.fillRect(x, y+4, p.w, p.h-4);
+  ctx.fillStyle = '#5c3717'; ctx.fillRect(x, y+p.h-3, p.w, 3);
+  ctx.fillStyle = '#6abe30'; ctx.fillRect(x, y, p.w, 5);
+  ctx.fillStyle = '#3e8948'; ctx.fillRect(x, y+4, p.w, 2);
+  ctx.fillStyle = '#6b3f1a';
+  for(let i = 6; i < p.w - 4; i += 14) ctx.fillRect(x + i, y + 8 + ((i*7) % 5), 2, 2);
+}
+
+function drawSpike(s){
+  const bx = Math.round(s.x - camX), by = Math.round(s.y);
+  for(let i=0;i<2;i++){
+    for(let r=0;r<9;r++){
+      const w2 = Math.round(7 * (r+1) / 9);
+      ctx.fillStyle = r > 6 ? '#eef2f8' : (r > 2 ? '#c6cfdb' : '#9aa6b6');
+      ctx.fillRect(bx + i*7 + Math.round((7-w2)/2), by + r, w2, 1);
+    }
+  }
+  ctx.fillStyle = '#565f6e'; ctx.fillRect(bx, by + 8, 14, 2);
+}
+
+function drawCoin(c){
+  const sc = Math.abs(Math.cos(c.t)) * 0.85 + 0.15;
+  const x = Math.round(c.x - camX), y = Math.round(c.y + Math.sin(c.t*0.7)*1.5);
+  ctx.save(); ctx.translate(x, y); ctx.scale(sc, 1);
+  ctx.fillStyle = '#c98f2a'; ctx.fillRect(-5, -5, 10, 10);
+  ctx.fillStyle = '#ffd83d'; ctx.fillRect(-4, -4, 8, 8);
+  ctx.fillStyle = '#fff2b0'; ctx.fillRect(-3, -4, 2, 3);
+  ctx.restore();
+}
+
+/* 像素小图标 */
+function pixArrowUp(cx, cy, u, color){
+  ctx.fillStyle = color;
+  for(let r=0;r<3;r++) ctx.fillRect(cx-(r+1)*u, cy+r*u, (2*r+1)*u, u); // 箭头头部
+  ctx.fillRect(cx-u, cy+3*u, 2*u, 3*u);                                // 箭杆
+}
+function pixDiamond(cx, cy, u, color){
+  ctx.fillStyle = color;
+  for(let r=0;r<3;r++) ctx.fillRect(cx-(r+1)*u, cy+r*u, (2*r+1)*u, u);
+  for(let r=0;r<2;r++) ctx.fillRect(cx-(2-r)*u, cy+(3+r)*u, (2*(2-r)+1)*u, u);
+}
+
+function drawItem(it){
+  const bob = Math.sin(it.t) * 2.5;
+  const x = Math.round(it.x - camX), y = Math.round(it.y + bob);
+  const C = ITEMS[it.type];
+  // 外框
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x-11, y-11, 22, 22);
+  ctx.fillStyle = C.box;  ctx.fillRect(x-10, y-10, 20, 20);
+  ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(x-10, y-10, 20, 3);
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x-10, y+7, 20, 3);
+  // 图标
+  if(it.type === 'dj'){ pixArrowUp(x, y-7, 1.5, C.icon); pixArrowUp(x, y+1, 1.5, C.icon); }
+  else if(it.type === 'hj'){ pixArrowUp(x, y-7, 2, C.icon); }
+  else{ pixDiamond(x, y-1, 2, C.icon); }
+  // 闪烁光点
+  if((gTime % 40) < 6){ ctx.fillStyle = '#ffffff'; ctx.fillRect(x+6, y-8, 2, 2); }
+}
+
+function drawMissile(m){
+  const x = Math.round(m.x - camX), y = Math.round(m.y);
+  // 尾焰
+  ctx.fillStyle = (gTime % 6 < 3) ? '#ffb347' : '#ff5722';
+  ctx.fillRect(x + 18, y + 2, 5 + (Math.random()*4|0), 4);
+  // 弹体
+  ctx.fillStyle = '#c8ced9'; ctx.fillRect(x + 3, y, 15, 8);
+  ctx.fillStyle = '#8a93a3'; ctx.fillRect(x + 3, y + 5, 15, 3);
+  // 弹头（朝左）
+  ctx.fillStyle = '#e04a3f'; ctx.fillRect(x - 2, y + 1, 6, 6);
+  // 尾翼
+  ctx.fillStyle = '#6b7484'; ctx.fillRect(x + 13, y - 3, 5, 3); ctx.fillRect(x + 13, y + 8, 5, 3);
+  // 舷窗
+  ctx.fillStyle = '#7fd4ff'; ctx.fillRect(x + 8, y + 2, 3, 3);
+}
+
+const HEART = ['0110110','1111111','1111111','0111110','0011100','0001000'];
+function drawHeart(x, y, u, color){
+  ctx.fillStyle = color;
+  for(let r=0;r<HEART.length;r++)
+    for(let c=0;c<7;c++)
+      if(HEART[r][c] === '1') ctx.fillRect(x + c*u, y + r*u, u, u);
+}
+
+function drawChar(im, cx, by, h, face, squash){
+  const ih = h, iw = Math.round(h * (im.aspect || 1));
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(by));
+  ctx.scale(face || 1, 1);
+  if(squash){ ctx.scale(1 + squash*0.2, 1 - squash*0.25); }
+  if(imgOK(im)) ctx.drawImage(im, -iw/2, -ih, iw, ih);
+  else{
+    ctx.fillStyle = '#4a90d9'; ctx.fillRect(-iw/2, -ih, iw, ih);
+    ctx.fillStyle = '#fff'; ctx.fillRect(-iw/4, -ih*0.7, 4, 4); ctx.fillRect(iw/8, -ih*0.7, 4, 4);
+  }
+  ctx.restore();
+}
+
+function drawWorld(ox, oy){
+  ctx.save();
+  ctx.translate(Math.round(ox || 0), Math.round(oy || 0));
+  drawSkyBands();
+  for(const c of clouds){
+    const span = W + 160;
+    const cx = ((c.x - camX*0.35) % span + span) % span - 80;
+    drawCloud(cx, c.y, c.s);
+  }
+  for(const h of hillsFar ) drawHill(h, 0.3, '#8fd08a');
+  for(const h of hillsNear) drawHill(h, 0.55, '#6fbf6b');
+
+  for(const p of platforms) drawPlatform(p);
+  for(const s of spikes) drawSpike(s);
+  for(const c of coins) if(!c.taken) drawCoin(c);
+  for(const it of items) if(!it.taken) drawItem(it);
+
+  // 终点角色（漂浮 + 爱心信标）
+  const bob = Math.sin(goal.t) * 3;
+  drawHeart(Math.round(goal.x + goal.w/2 - 7) - camX, Math.round(goal.y - 22 + Math.sin(goal.t*2)*2), 2, '#ff5a8a');
+  drawChar(IMGS[goalKey], goal.x + goal.w/2 - camX, goal.y + goal.h + bob, 34, -1, 0);
+
+  // 主角
+  if(state !== 'dying' && state !== 'dead'){
+    const p = player;
+    const runBob = (p.onGround && Math.abs(p.vx) > 0.5) ? Math.abs(Math.sin(p.anim)) * 1.5 : 0;
+    drawChar(IMGS[pickA], p.x + p.w/2 - camX, p.y + p.h + 1 - runBob, 34, p.face, p.squash);
+    // 无敌护盾
+    if(fx.inv > 0){
+      const a = gTime * 0.15;
+      ctx.strokeStyle = (gTime % 12 < 6) ? '#ffe36b' : '#fff2b0';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x + p.w/2 - camX, p.y + p.h/2, 24, a, a + Math.PI*1.5);
+      ctx.stroke();
+    }
+  }
+
+  // 导弹
+  for(const m of missiles) drawMissile(m);
+
+  // 粒子
+  for(const pt of particles){
+    ctx.globalAlpha = clamp(pt.life, 0, 1);
+    if(pt.type === 'h') drawHeart(pt.x - camX - 3, pt.y, 1, pt.color);
+    else if(pt.type === 'txt') txt(pt.txt, Math.round(pt.x - camX) + (ox||0), Math.round(pt.y) + (oy||0), 10, pt.color, 'center', '');
+    else{ ctx.fillStyle = pt.color; ctx.fillRect(Math.round(pt.x - camX), Math.round(pt.y), pt.size, pt.size); }
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawCoinIcon(x, y){
+  ctx.fillStyle = '#c98f2a'; ctx.fillRect(x, y, 10, 10);
+  ctx.fillStyle = '#ffd83d'; ctx.fillRect(x+1, y+1, 8, 8);
+  ctx.fillStyle = '#fff2b0'; ctx.fillRect(x+2, y+1, 2, 3);
+}
+
+function fmtTime(f){
+  const s = f/60 | 0;
+  return String(s/60 | 0).padStart(2,'0') + ':' + String(s%60).padStart(2,'0');
+}
+
+function drawHUD(){
+  drawCoinIcon(10, 8);
+  txt(coinsGot + '/' + coinsTotal, 28, 14, 12, '#ffffff', 'left');
+  txt(fmtTime(timeF), W/2, 14, 12, '#ffffff');
+  txt(curDiff.name, W/2, 28, 10, curDiff.color);
+  const d = Math.max(0, Math.round((goal.x - player.x) / 10));
+  txt('终点 ' + d + 'm', W-10, 14, 12, '#ffd83d', 'right');
+  // 导弹预警
+  if(missileWarn > 0 && (gTime % 14 < 8)){
+    txt('!', W-12, warnY + 4, 18, '#ff4a3d', 'center', '');
+  }
+  // 技能冷却条（左下角最底行）
+  {
+    const ready = skill.cd <= 0;
+    const scolor = ready ? '#7be36b' : '#8fa3c8';
+    txt(pickA === 't1' ? '冲刺' : '造台', 8, H - 12, 10, scolor, 'left', '');
+    ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(52, H - 16, 44, 8);
+    ctx.fillStyle = scolor; ctx.fillRect(53, H - 15, Math.round(42 * (1 - skill.cd / SKILL_CD)), 6);
+  }
+  // 道具效果倒计时（左下角）
+  let y = H - 26;
+  const defs = [['inv','无敌',420],['dj','二段跳',720],['hj','超级跳',720]];
+  for(const [k, name, total] of defs){
+    if(fx[k] > 0){
+      const color = ITEMS[k].box === '#e8b62a' ? '#ffd83d' : (ITEMS[k].box === '#3d7dd8' ? '#6cc2ff' : '#7be36b');
+      txt(name, 8, y, 10, color, 'left', '');
+      ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(52, y - 4, 44, 8);
+      ctx.fillStyle = color; ctx.fillRect(53, y - 3, 42 * fx[k] / total, 6);
+      y -= 14;
+    }
+  }
+}
+
+function panel(w, h){
+  ctx.fillStyle = 'rgba(10,10,25,0.72)'; ctx.fillRect(0, 0, W, H);
+  const x = (W-w)/2, y = (H-h)/2;
+  ctx.fillStyle = '#2a2f4e'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#e8e8f0';
+  ctx.fillRect(x, y, w, 2); ctx.fillRect(x, y+h-2, w, 2);
+  ctx.fillRect(x, y, 2, h); ctx.fillRect(x+w-2, y, 2, h);
+  return {x, y, w, h};
+}
+
+function button(x, y, w, h, label, fn, color){
+  ctx.fillStyle = color || '#4a90d9'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fillRect(x, y, w, 3);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(x, y+h-3, w, 3);
+  txt(label, x + w/2, y + h/2 + 1, 12, '#ffffff');
+  uiButtons.push({x, y, w, h, fn});
+}
+
+function drawDead(){
+  uiButtons = [];
+  const p = panel(340, 150);
+  txt(deathMsg, W/2, p.y + 28, 16, '#ff7b7b');
+  txt('金币 ' + coinsGot + '/' + coinsTotal + ' · 用时 ' + fmtTime(timeF) + ' · ' + curDiff.name + '难度', W/2, p.y + 52, 11, '#cfd8ff');
+  const bw = 92, gap = 12, total = bw*3 + gap*2;
+  let bx = (W - total)/2;
+  button(bx, p.y + 78, bw, 26, '再试一次', retrySame, '#4a90d9'); bx += bw + gap;
+  button(bx, p.y + 78, bw, 26, '新的关卡', newRound, '#5ab552'); bx += bw + gap;
+  button(bx, p.y + 78, bw, 26, '更换角色', ()=>{ state='select'; selChar=null; updTouchUI(); }, '#c9762b');
+}
+
+function drawWin(){
+  uiButtons = [];
+  const p = panel(360, 170);
+  txt('游 戏 通 关 ！', W/2, p.y + 24, 18, '#ffd83d');
+  txt('两个伙伴终于相遇，游戏结束', W/2, p.y + 44, 11, '#cfd8ff');
+  drawChar(IMGS[pickA],   W/2 - 52, p.y + 96, 42,  1, 0);
+  drawChar(IMGS[goalKey],  W/2 + 52, p.y + 96, 42, -1, 0);
+  drawHeart(W/2 - 6, p.y + 64, 2, '#ff5a8a');
+  txt('金币 ' + coinsGot + '/' + coinsTotal + ' · 用时 ' + fmtTime(timeF) + ' · ' + curDiff.name + '难度', W/2, p.y + 112, 10, '#cfd8ff');
+  const bw = 120, gap = 16, total = bw*2 + gap;
+  let bx = (W - total)/2;
+  button(bx, p.y + 128, bw, 26, '再玩一次', newRound, '#5ab552'); bx += bw + gap;
+  button(bx, p.y + 128, bw, 26, '更换角色', ()=>{ state='select'; selChar=null; updTouchUI(); }, '#4a90d9');
+}
+
+function drawSelect(){
+  uiButtons = [];
+  drawSkyBands();
+  for(let i=0;i<5;i++) drawCloud(30 + i*100 + Math.sin(gTime*0.004 + i)*8, 22 + (i*37)%80, 0.7 + (i%3)*0.25);
+  ctx.fillStyle = '#6fbf6b'; ctx.fillRect(0, 232, W, 38);
+  ctx.fillStyle = '#4a9e48'; ctx.fillRect(0, 232, W, 4);
+  for(let x = 0; x < W; x += 12) ctx.fillRect(x + (x%24?2:6), 244 + (x%3)*3, 3, 3);
+
+  txt('像 素 相 遇', W/2, 30, 26, '#ffffff');
+  txt('选择一个角色', W/2, 54, 13, '#ffe9a8');
+
+  // 角色卡片（无下方文字）
+  const cards = [[CARD1,'t1'], [CARD2,'t2']];
+  for(const [c, key] of cards){
+    const fl = Math.sin(gTime*0.03 + (key==='t1'?0:2)) * 3;
+    const on = selChar === key;
+    ctx.fillStyle = 'rgba(20,22,45,0.78)'; ctx.fillRect(c.x, c.y, c.w, c.h);
+    ctx.fillStyle = on ? '#ffd83d' : '#e8e8f0';
+    const bw = on ? 4 : 2;
+    ctx.fillRect(c.x, c.y, c.w, bw); ctx.fillRect(c.x, c.y+c.h-bw, c.w, bw);
+    ctx.fillRect(c.x, c.y, bw, c.h); ctx.fillRect(c.x+c.w-bw, c.y, bw, c.h);
+    const im = IMGS[key];
+    const ih = 62, iw = Math.round(62 * (im.aspect || 1));
+    const ix = c.x + (c.w - iw)/2, iy = c.y + 18 + fl;
+    if(imgOK(im)) ctx.drawImage(im, ix, iy, iw, ih);
+    else{ ctx.fillStyle = '#4a90d9'; ctx.fillRect(ix, iy, iw, ih); }
+    if(on){
+      // 选中标记
+      ctx.fillStyle = '#ffd83d'; ctx.fillRect(c.x + c.w - 22, c.y + 6, 16, 16);
+      ctx.fillStyle = '#2a2f4e'; txt('✓', c.x + c.w - 14, c.y + 15, 13, '#2a2f4e', 'center', '');
+    }
+    // 卡片内技能名
+    txt(key === 't1' ? '技能：向前冲刺' : '技能：脚下造平台', c.x + c.w/2, c.y + c.h - 10, 9, '#ffd83d');
+    uiButtons.push({...c, fn:()=>{ selChar = key; beep(700,1000,0.08,'triangle',0.06); }});
+  }
+
+  // 选中角色的技能详细说明
+  if(selChar){
+    txt(selChar === 't1'
+      ? '按 X/Shift 向前高速冲刺 · 冷却7秒'
+      : '按 X/Shift 在脚下生成临时平台 · 冷却7秒', W/2, 170, 8, '#cfd8ff');
+  }
+
+  // 难度选择
+  txt('难度', W/2, 178, 11, '#ffffff');
+  const bw2 = 82, gap2 = 10, total2 = bw2*4 + gap2*3;
+  let bx2 = (W - total2)/2;
+  for(let i=0; i<DIFFS.length; i++){
+    const D = DIFFS[i], on = selDiff === i;
+    ctx.fillStyle = on ? D.color : 'rgba(20,22,45,0.75)'; ctx.fillRect(bx2, 188, bw2, 22);
+    ctx.fillStyle = on ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.2)';
+    ctx.fillRect(bx2, 188, bw2, 2); ctx.fillRect(bx2, 208, bw2, 2);
+    ctx.fillRect(bx2, 188, 2, 22); ctx.fillRect(bx2 + bw2 - 2, 188, 2, 22);
+    txt(D.name, bx2 + bw2/2, 200, 12, on ? '#ffffff' : '#cfd8ff');
+    uiButtons.push({x:bx2, y:188, w:bw2, h:22, fn:()=>{ selDiff = i; beep(500,700,0.06,'triangle',0.05); }});
+    bx2 += bw2 + gap2;
+  }
+  txt(DIFFS[selDiff].desc, W/2, 222, 10, DIFFS[selDiff].color);
+
+  // 开始按钮（蓝色 · 呼吸发光 · 更大更醒目）
+  {
+    const bx = W/2 - 95, by = 229, bw = 190, bh = 30;
+    const pulse = 0.5 + Math.sin(gTime * 0.1) * 0.5;   // 0~1 呼吸
+    if(selChar){
+      // 外发光
+      ctx.save();
+      ctx.shadowColor = 'rgba(56,152,255,0.95)';
+      ctx.shadowBlur = 5 + pulse * 12;
+      ctx.fillStyle = '#1e7fe0';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.restore();
+      // 高光与描边
+      ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.fillRect(bx, by, bw, 3);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(bx, by + bh - 3, bw, 3);
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillRect(bx - 2, by - 2, 2, bh + 4); ctx.fillRect(bx + bw, by - 2, 2, bh + 4);
+      ctx.fillRect(bx - 2, by - 2, bw + 4, 2); ctx.fillRect(bx - 2, by + bh, bw + 4, 2);
+      // 呼吸文字
+      const tw = 0.75 + pulse * 0.25;
+      ctx.globalAlpha = tw; txt('开 始 游 戏', W/2, by + bh/2 + 1, 14, '#ffffff'); ctx.globalAlpha = 1;
+      uiButtons.push({x:bx, y:by, w:bw, h:bh, fn:()=>startGame(selChar, selDiff)});
+    }else{
+      ctx.fillStyle = 'rgba(30,127,224,0.35)'; ctx.fillRect(bx, by, bw, bh);
+      txt('开 始 游 戏', W/2, by + bh/2 + 1, 14, 'rgba(255,255,255,0.55)');
+    }
+  }
+  txt('电脑: 1/2选角色 · ←→选难度 · 回车开始 · 游戏内←→移动 空格跳 · X/Shift技能 · R重开', W/2, 263, 9, '#cfd8ff');
+  gTime++;
+}
+
+function drawLoading(){
+  drawSkyBands();
+  txt('加载中...', W/2, H/2, 14, '#ffffff');
+}
+
+function handleTap(x, y){
+  if(state === 'select' || state === 'dead' || state === 'win'){
+    for(const b of uiButtons) if(inRect(x, y, b)){ b.fn(); return; }
+  }
+}
+
+/* ==================== 主循环 ==================== */
+let last = performance.now(), acc = 0;
+function frame(now){
+  acc += now - last; last = now;
+  if(acc > 100) acc = 100;
+  while(acc >= 1000/60){ step(); acc -= 1000/60; }
+  render();
+  requestAnimationFrame(frame);
+}
+function step(){
+  if(state === 'loading'){ if(loadedN >= 2) state = 'select'; return; }
+  if(state === 'play'){ updatePlay(); }
+  else if(state === 'dying'){
+    deathTimer--; updParticles(); shake *= 0.88;
+    if(deathTimer <= 0){ state = 'dead'; updTouchUI(); }
+  }
+  else if(state === 'win'){
+    winT++; updParticles(); gTime++;
+    if(winT % 8 === 0)
+      particles.push({x:camX + Math.random()*W, y:H + 5, vx:(Math.random()-0.5)*0.6, vy:-1 - Math.random(),
+                      life:1, color: Math.random()<0.5 ? '#ff5a8a' : '#ffd83d', size:3, type:'h'});
+  }
+  else if(state === 'select'){ gTime++; updParticles(); }
+}
+function render(){
+  uiButtons = [];
+  // 清空高清文字层并应用缩放变换
+  uctx.setTransform(1,0,0,1,0,0);
+  uctx.clearRect(0, 0, uiCv.width, uiCv.height);
+  uctx.setTransform(UI_SCALE, 0, 0, UI_SCALE, 0, 0);
+  let ox = 0, oy = 0;
+  if(shake > 0.3){ ox = (Math.random()*2-1)*shake; oy = (Math.random()*2-1)*shake; }
+  if(state === 'loading'){ drawLoading(); return; }
+  if(state === 'select'){ drawSelect(); return; }
+  drawWorld(ox, oy);
+  if(state === 'play' || state === 'dying') drawHUD();
+  if(state === 'dead') drawDead();
+  if(state === 'win') drawWin();
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
